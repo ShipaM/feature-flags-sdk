@@ -1,6 +1,6 @@
 {
   "name": "@maksymshypytsia/flags-sdk",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Tiny client SDK for feature-flags-saas: one fetch, local evaluation.",
   "type": "module",
   "main": "./dist/index.js",
