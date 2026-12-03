@@ -82,48 +82,26 @@ once per `baseUrl` + `apiKey` + `timeoutMs`, every other call reuses the cached 
 
 ### Refresh the flags
 
-Flags are **not** refreshed automatically. When you want fresh data:
-
-```ts
-import { clearCache, getFlags } from "@maksymshypytsia/flags-sdk";
-
-clearCache(); // forget what we have
-const flags = await getFlags({ apiKey, userKey, baseUrl }); // fetches again
-```
+Fetched flags are reused for `cacheTtlMs` (default 60 s). The first `getFlags()`
+after that asks the server again. There is no background polling, so long running
+code must call `getFlags()` again to see changes. `clearCache()` forces a reload.
 
 ### Safety rules: what happens when something is wrong
 
-The SDK is **fail closed**: when it is not sure, a flag is **off**.
-
 | Situation | Result |
 | --- | --- |
-| Flag does not exist or is switched off | `isEnabled()` returns `false` |
-| Flag data is broken (`enabled` is not a boolean, `rollout` is not an integer from 0 to 100, entry is not an object) | `isEnabled()` returns `false` |
-| The service answers 401, 429 or 503, or the network is down | `getFlags()` throws (the failure is not cached) |
-| The service does not answer within `timeoutMs` (default 5000 ms) | `getFlags()` throws |
+| Flag is unknown, switched off or its data is broken | `isEnabled()` returns `false` |
+| A refresh fails (429, 503, network, timeout) | the last loaded flags are used |
+| The key is rejected (401) | every flag is `false` |
+| Loading fails and nothing was loaded before | every flag is `false` |
 
-Keep your app safe when flags cannot be loaded:
-
-```ts
-const ALL_OFF = { isEnabled: () => false };
-
-const flags = await getFlags({ apiKey, userKey, baseUrl }).catch(() => ALL_OFF);
-```
-
-In production always use an `https://` `baseUrl`.
-
-### Error handling
+`getFlags()` does not throw for failed requests. Pass `onError` to log them:
 
 ```ts
-try {
-  const flags = await getFlags({ apiKey, userKey, baseUrl });
-} catch (error) {
-  // wrong key (HTTP 401), server down, unexpected response...
-  // a failed request is never cached, the next call tries again
-}
+const flags = await getFlags({ apiKey, userKey, onError: console.warn });
 ```
 
-A sensible pattern is to treat "could not load flags" as "all flags off".
+It still throws `TypeError` for invalid options.
 
 ## API
 
@@ -133,11 +111,12 @@ A sensible pattern is to treat "could not load flags" as "all flags off".
 | --------- | -------- | ------------------------------------------------------ |
 | `apiKey`  | `string` | Project API key. Sent as `Authorization: Bearer <key>` |
 | `userKey` | `string` | Stable id of the end user                              |
-| `baseUrl` | `string` | Service URL. A trailing `/` is ignored                 |
+| `baseUrl` | `string` | Optional. Service URL, defaults to the hosted service |
+| `cacheTtlMs` | `number` | Optional. How long flags are reused (default 60000) |
+| `onError` | `function` | Optional. Called when loading fails |
 | `timeoutMs` | `number` | Optional. Give up after this many ms (default 5000)    |
 
-Throws `TypeError` if an option is empty or `timeoutMs` is not a positive integer, and `Error` if the request fails
-or the response has an unexpected shape.
+Throws `TypeError` for invalid options.
 
 ### `client.isEnabled(flagKey): boolean`
 

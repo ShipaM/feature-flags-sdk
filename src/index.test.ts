@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearCache, getFlags } from "./index.js";
 import { getBucket } from "./hashRollout.js";
 
@@ -98,20 +98,29 @@ describe("getFlags", () => {
       );
     vi.stubGlobal("fetch", fetchMock);
     const opts = { apiKey: API_KEY, userKey: "user-1", baseUrl: BASE_URL };
-    await expect(getFlags(opts)).rejects.toThrow("HTTP 500");
+    const onError = vi.fn();
+    const off = await getFlags({ ...opts, onError });
+    expect(off.isEnabled("dark-mode")).toBe(false);
+    expect(onError.mock.calls[0][0].message).toContain("HTTP 500");
     const flags = await getFlags(opts);
     expect(flags.isEnabled("dark-mode")).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("throws on a malformed response", async () => {
+  it("turns everything off on a malformed response", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => Response.json({ nope: true })),
     );
-    await expect(
-      getFlags({ apiKey: API_KEY, userKey: "user-1", baseUrl: BASE_URL }),
-    ).rejects.toThrow("unexpected response format");
+    const onError = vi.fn();
+    const flags = await getFlags({
+      apiKey: API_KEY,
+      userKey: "user-1",
+      baseUrl: BASE_URL,
+      onError,
+    });
+    expect(flags.isEnabled("dark-mode")).toBe(false);
+    expect(onError.mock.calls[0][0].message).toContain("unexpected response format");
   });
 
   it("strips a trailing slash from baseUrl", async () => {
@@ -156,7 +165,7 @@ describe("fail closed: invalid flag data is treated as disabled", () => {
 });
 
 describe("request timeout", () => {
-  it("rejects when the server hangs longer than timeoutMs, and does not cache the failure", async () => {
+  it("gives up after timeoutMs, and does not cache the failure", async () => {
     const hanging = vi.fn(
       (_url: string, init?: RequestInit) =>
         new Promise<Response>((_resolve, reject) => {
@@ -166,14 +175,17 @@ describe("request timeout", () => {
         }),
     );
     vi.stubGlobal("fetch", hanging);
-    await expect(
-      getFlags({
-        apiKey: API_KEY,
-        userKey: "user-1",
-        baseUrl: BASE_URL,
-        timeoutMs: 50,
-      }),
-    ).rejects.toThrow("Failed to load flags: timed out after 50 ms");
+    const onError = vi.fn();
+    await getFlags({
+      apiKey: API_KEY,
+      userKey: "user-1",
+      baseUrl: BASE_URL,
+      timeoutMs: 50,
+      onError,
+    });
+    expect(onError.mock.calls[0][0].message).toBe(
+      "Failed to load flags: timed out after 50 ms",
+    );
     // next call tries again (a failed request is never cached)
     mockFetch();
     const flags = await getFlags({
@@ -193,4 +205,50 @@ describe("request timeout", () => {
       ).rejects.toThrow(TypeError);
     },
   );
+});
+
+describe("cache TTL (kill switch)", () => {
+  const opts = { apiKey: API_KEY, userKey: "user-1", baseUrl: BASE_URL };
+  const on = (enabled: boolean) =>
+    Response.json(
+      { flags: { kill: { enabled, rollout: 100 } } },
+      { headers: { etag: `"${enabled}"` } },
+    );
+  const setup = (...answers: Response[]) => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => answers.shift()!);
+    vi.stubGlobal("fetch", fetchMock);
+    let now = 1_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    return { fetchMock, later: () => (now += 60_000) };
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it("sees a switched off flag after the TTL", async () => {
+    const { later } = setup(on(true), on(false));
+    expect((await getFlags(opts)).isEnabled("kill")).toBe(true);
+    later();
+    expect((await getFlags(opts)).isEnabled("kill")).toBe(false);
+  });
+
+  it("sends If-None-Match and keeps data on 304", async () => {
+    const { fetchMock, later } = setup(on(true), new Response(null, { status: 304 }));
+    await getFlags(opts);
+    later();
+    expect((await getFlags(opts)).isEnabled("kill")).toBe(true);
+    expect(fetchMock.mock.calls[1][1]?.headers).toMatchObject({ "If-None-Match": '"true"' });
+  });
+
+  it("keeps the last data when a refresh fails", async () => {
+    const { later } = setup(on(true), new Response("x", { status: 503 }));
+    await getFlags(opts);
+    later();
+    expect((await getFlags(opts)).isEnabled("kill")).toBe(true);
+  });
+
+  it("drops the data when the key is rejected", async () => {
+    const { later } = setup(on(true), new Response("x", { status: 401 }));
+    await getFlags(opts);
+    later();
+    expect((await getFlags(opts)).isEnabled("kill")).toBe(false);
+  });
 });
