@@ -1,5 +1,6 @@
 # @maksymshypytsia/flags-sdk
 
+[![CI](https://github.com/ShipaM/feature-flags-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/ShipaM/feature-flags-sdk/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/@maksymshypytsia/flags-sdk.svg)](https://www.npmjs.com/package/@maksymshypytsia/flags-sdk)
 [![license](https://img.shields.io/npm/l/@maksymshypytsia/flags-sdk.svg)](./LICENSE)
 [![node](https://img.shields.io/node/v/@maksymshypytsia/flags-sdk.svg)](https://nodejs.org)
